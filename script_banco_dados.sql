@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS agendamento (
   tipo_atendimento VARCHAR(20) NOT NULL, -- Ex: avulsa , pacote, recovery
   status_agendamento TINYINT NOT NULL, -- Status do agendamento
   observacao VARCHAR(255) NULL, -- Informações complementares
+	CONSTRAINT fk_agendamento_clinica FOREIGN KEY (fk_clinica) REFERENCES clinica (id_clinica),
   CONSTRAINT fk_agendamento_fisioterapeuta FOREIGN KEY (fk_fisioterapeuta) REFERENCES fisioterapeuta (id_fisioterapeuta),
   CONSTRAINT fk_agendamento_paciente FOREIGN KEY (fk_paciente) REFERENCES paciente (id_paciente)
 );
@@ -196,7 +197,9 @@ CREATE TABLE IF NOT EXISTS pagamento (
     valor DECIMAL(10,2) NOT NULL, -- Valor cobrado pelo serviço
     forma_pagamento VARCHAR(45) NOT NULL, -- Meio utilizado para realizar o pagamento
     status_pagamento TINYINT NOT NULL, -- Situação atual do pagamento
-    data_concluida TIMESTAMP NOT NULL -- Data em que o pagamento foi concluído
+    data_concluida TIMESTAMP NOT NULL -- Data em que o pagamento foi concluído]
+	CONSTRAINT fk_pagamento_paciente FOREIGN KEY (fk_paciente) REFERENCES paciente (id_paciente),
+    CONSTRAINT fk_pagamento_servico FOREIGN KEY (fk_servico) REFERENCES servico (id_servico)
 );
 
 -- -----------------------------------------------------
