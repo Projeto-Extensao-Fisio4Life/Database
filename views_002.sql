@@ -1,6 +1,8 @@
-USE fisio4life;	
+USE fisio4life;
 
+-- =====================================================
 -- 1. MÉTRICA FATURAMENTO MENSAL + VARIAÇÃO PERCENTUAL
+-- =====================================================
 
 CREATE OR REPLACE VIEW vw_faturamento_mensal AS
 
@@ -23,11 +25,11 @@ WITH faturamento AS (
 
     FROM pagamento
 
-    -- Considera somente os pagamentos com status 1 (realizado)
+    -- Considera somente os pagamentos realizados e com data de conclusão
     WHERE status_pagamento = 1
+      AND data_concluida IS NOT NULL
 
     -- Agrupa os pagamentos por ano e mês
-    -- Assim todos os pagamentos do mesmo mês são somados juntos
     GROUP BY
         YEAR(data_concluida),
         MONTH(data_concluida)
@@ -47,14 +49,9 @@ evolucao AS (
 
         -- LAG() acessa o valor da linha anterior
         LAG(receita_mensal) OVER (
-
-            -- Organiza os registros cronologicamente,
-            -- primeiro pelo ano e depois pelo mês
             ORDER BY ano, mes
-
         ) AS receita_mes_anterior
 
-    -- Utiliza os dados calculados na primeira tabela temp
     FROM faturamento
 
 )
@@ -66,8 +63,6 @@ SELECT
     ano,
     mes,
     -- Formata o período no padrão MM/AAAA
-    -- LPAD adiciona um zero à esquerda quando necessário
-    -- CONCAT junta o mês e o ano em uma única coluna
     CONCAT(
         LPAD(mes, 2, '0'),
         '/',
@@ -83,29 +78,20 @@ SELECT
     -- Valor recebido no mês anterior
     receita_mes_anterior,
 
-    -- Calcula a variação percentual entre o mês atual
-    -- e o mês anterior
+    -- Calcula a variação percentual entre o mês atual e o anterior
     CASE
-        -- Se não existir mês anterior ou se a receita
-        -- anterior for zero, não realiza a divisão
         WHEN receita_mes_anterior IS NULL
              OR receita_mes_anterior = 0
         THEN NULL
-        -- Calcula a porcentagem de crescimento ou redução
         ELSE ROUND(
             (
-                -- Diferença entre a receita atual e anterior
                 (receita_mensal - receita_mes_anterior)
-
-                -- Divide pela receita do mês anterior
                 / receita_mes_anterior
-            ) * 100, -- Multiplica por 100 para obter porcentagem
-            2 -- Arredonda o resultado para duas casas decimais
+            ) * 100,
+            2
         )
-
     END AS variacao_percentual
 
--- Utiliza os dados da segunda Tabela Temp
 FROM evolucao;
 
 -- CONSULTAR FATURAMENTO
@@ -116,63 +102,49 @@ ORDER BY ano, mes;
 
 -- /////////////////////////////////////////////////////////////////////////////////////
 
--- 2. % Usuários Ativos Agendando - Taxa de Conversão em Agenda
--- Prontuário: Em andamento 
--- Se esses pacientes possuem agendamentos
-
--- Paciente com prontuário EM ANDAMENTO e com agendamento: usuário ativo.
--- Paciente com prontuário EM ANDAMENTO, mas sem agendamento: usuário inativo.
-
-
 -- =====================================================
--- VIEW: USUÁRIOS ATIVOS AGENDANDO
--- Objetivo: Identificar quantos pacientes possuem
--- prontuário em andamento e possuem agendamentos válidos.
+-- 2. % Usuários Ativos Agendando - Taxa de Conversão em Agenda
+-- Prontuário: Em andamento
+-- Paciente com prontuário EM_ANDAMENTO e com agendamento: usuário ativo.
+-- Paciente com prontuário EM_ANDAMENTO, mas sem agendamento: usuário inativo.
 -- =====================================================
 
 CREATE OR REPLACE VIEW vw_usuarios_ativos_agendando AS
-
--- CTE: CLASSIFICACAO
--- Identifica os pacientes que possuem prontuário
--- em andamento e verifica se possuem agendamentos.
 
 WITH classificacao AS (
 
     SELECT
         p.id_paciente,
         -- EXISTS verifica se existe pelo menos
-        -- um agendamento não cancelado para o paciente.
+        -- um agendamento ativo para o paciente.
         CASE
             WHEN EXISTS (
                 SELECT 1
                 FROM agendamento a
                 WHERE a.fk_paciente = p.id_paciente
-                -- Desconsidera agendamentos cancelados
-                AND a.status_agendamento <> 1
+                -- Considera apenas agendamentos ativos
+                AND a.status_agendamento = 1
             )
-            -- Se encontrar um agendamento válido,
-            -- classifica o paciente como ativo.
             THEN 'ATIVO'
-            -- Caso não encontre, classifica como inativo.
             ELSE 'INATIVO'
         END AS classificacao_usuario
-    -- Tabela de pacientes
     FROM paciente p
+    -- Relaciona o paciente ao seu usuário ativo
+    INNER JOIN usuario u
+        ON u.id_usuario = p.fk_usuario
+        AND u.status_usuario = 1
     -- Relaciona o paciente ao seu prontuário
     INNER JOIN prontuario pr
         ON pr.fk_paciente = p.id_paciente
     -- Considera somente prontuários em andamento
-    WHERE pr.status_prontuario = 'EM ANDAMENTO'
+    WHERE pr.status_prontuario = 'EM_ANDAMENTO'
 )
+
 -- SELECT PRINCIPAL
 -- Conta os pacientes ativos e inativos
 -- e calcula a taxa de conversão em agenda.
 SELECT
-    -- Quantidade total de pacientes com prontuário
-    -- em andamento
     COUNT(*) AS total_pacientes,
-    -- Quantidade de pacientes que possuem
-    -- pelo menos um agendamento válido
     SUM(
         CASE
             WHEN classificacao_usuario = 'ATIVO'
@@ -180,7 +152,6 @@ SELECT
             ELSE 0
         END
     ) AS usuarios_ativos,
-    -- Quantidade de pacientes sem agendamentos válidos
     SUM(
         CASE
             WHEN classificacao_usuario = 'INATIVO'
@@ -188,9 +159,6 @@ SELECT
             ELSE 0
         END
     ) AS usuarios_inativos,
-    -- Calcula a porcentagem de pacientes ativos
-    -- em relação ao total de pacientes com
-    -- prontuário em andamento
     ROUND(
         (
             SUM(
@@ -212,16 +180,20 @@ FROM vw_usuarios_ativos_agendando;
 
 -- /////////////////////////////////////////////////////////////////////////////////////
 
+-- =====================================================
 -- 3. Índice de Concentração por Fisioterapeuta
+-- =====================================================
 
 CREATE OR REPLACE VIEW vw_concentracao_fisioterapeuta AS
 
 -- Conta pacientes distintos e agendamentos
--- de cada fisioterapeuta.
+-- de cada fisioterapeuta por clínica.
 WITH distribuicao AS (
     SELECT
+        a.fk_clinica,
         f.id_fisioterapeuta,
         u.nome AS fisioterapeuta,
+        f.crefito AS crefito,
         COUNT(DISTINCT a.fk_paciente) AS total_pacientes,
         COUNT(a.id_agendamento) AS total_agendamentos
     FROM fisioterapeuta f
@@ -229,14 +201,18 @@ WITH distribuicao AS (
         ON u.id_usuario = f.fk_usuario
     LEFT JOIN agendamento a
         ON a.fk_fisioterapeuta = f.id_fisioterapeuta
-        AND a.status_agendamento <> 1
+        AND a.status_agendamento = 1
     GROUP BY
+        a.fk_clinica,
         f.id_fisioterapeuta,
-        u.nome
+        u.nome,
+        f.crefito
 )
 SELECT
+    fk_clinica,
     id_fisioterapeuta,
     fisioterapeuta,
+    crefito,
     total_pacientes,
     total_agendamentos,
     -- Percentual de pacientes na carteira
@@ -261,8 +237,9 @@ FROM vw_concentracao_fisioterapeuta;
 
 -- /////////////////////////////////////////////////////////////////////////////////////
 
+-- =====================================================
 -- 4. Satisfação & Renovação de Pacotes
-
+-- =====================================================
 
 CREATE OR REPLACE VIEW vw_satisfacao_renovacao AS
 
@@ -278,7 +255,7 @@ WITH indicadores_paciente AS (
         -- Quantidade de serviços concluídos
         SUM(
             CASE
-                WHEN sc.status_servico = 'CONCLUÍDO'
+                WHEN sc.status_servico = 'CONCLUIDO'
                 THEN 1
                 ELSE 0
             END
@@ -287,7 +264,7 @@ WITH indicadores_paciente AS (
         -- Quantidade de serviços em andamento
         SUM(
             CASE
-                WHEN sc.status_servico = 'EM ANDAMENTO'
+                WHEN sc.status_servico = 'EM_ANDAMENTO'
                 THEN 1
                 ELSE 0
             END
@@ -305,7 +282,7 @@ WITH indicadores_paciente AS (
         -- Verifica se o paciente possui algum serviço concluído
         MAX(
             CASE
-                WHEN sc.status_servico = 'CONCLUÍDO'
+                WHEN sc.status_servico = 'CONCLUIDO'
                 THEN 1
                 ELSE 0
             END
@@ -315,6 +292,11 @@ WITH indicadores_paciente AS (
 
     INNER JOIN usuario u
         ON u.id_usuario = p.fk_usuario
+        AND u.status_usuario = 1
+
+    INNER JOIN prontuario pr
+        ON pr.fk_paciente = p.id_paciente
+        AND pr.status_prontuario = 'EM_ANDAMENTO'
 
     INNER JOIN servico_contratado sc
         ON sc.fk_paciente = p.id_paciente
@@ -400,4 +382,5 @@ SELECT
 
 FROM classificacao;
 
-select * from vw_satisfacao_renovacao;
+SELECT *
+FROM vw_satisfacao_renovacao;
